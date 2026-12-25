@@ -1788,7 +1788,7 @@ async function removeLocalFiles(r){
   const json = webm.replace(/\.webm$/i, '.json');
   for(const name of [webm, json]){
     try{ await dirHandle.removeEntry(name); }
-    catch(e){ if(e && e.name!=='NotFoundError') console.warn('speakeasy delete local:',name,e.message||e); }
+    catch(e){ if(!e || e.name!=='NotFoundError') throw e; }   // already gone is fine
   }
 }
 /* themed yes/no pop-up; resolves true on the confirm button, false on Cancel, Esc or a click outside */
@@ -1818,28 +1818,61 @@ function askConfirm({title, item, when, body, okLabel='Delete'}){
     document.addEventListener('keydown',onKey,true);
   });
 }
+/* Deletes the cloud copy of a take, and throws unless it is really gone. Supabase reports
+   failures in `error` instead of throwing, so every call is checked. The files go first: while
+   the row is still there the take stays in the library, so a failed delete can be tried again. */
+async function removeCloud(r, uid){
+  const {data:{session:now}}=await sb.auth.getSession();
+  if(!now || now.user.id!==uid) throw new Error('not signed in to the account that owns this take');
+  // include the standard paths, in case the upload worked but its path was never saved to the row
+  const paths=[...new Set([r.storagePath, r.thumbPath, uid+'/'+r.id+'.webm', uid+'/'+r.id+'.jpg'].filter(Boolean))];
+  const files=sb.storage.from(BUCKET);
+  const gone=await files.remove(paths);
+  if(gone.error) throw gone.error;
+  // removing a file you may not delete is not reported as an error, so look
+  const left=await files.list(uid,{search:r.id, limit:10});
+  if(left.error) throw left.error;
+  if((left.data||[]).some(f=>f.name.startsWith(r.id))) throw new Error('the video is still in storage');
+  const row=await sb.from('recordings').delete().eq('id',r.id);
+  if(row.error) throw row.error;
+  const check=await sb.from('recordings').select('id').eq('id',r.id);
+  if(check.error) throw check.error;
+  if((check.data||[]).length) throw new Error('the row is still in the database');
+}
+const deleting=new Set();
 async function removeRecord(r){
-  const t=titleFor(r);
-  const ok=await askConfirm({
-    title:'Delete this recording?', item:t, when:fmtWhen(r.dateISO),
-    body:'This removes it from your account'+(dirHandle&&r.fsaaFile?' and from your save folder':'')+'. This cannot be undone.',
+  if(!session || deleting.has(r.id)) return;
+  const uid=session.user.id, item=titleFor(r), when=fmtWhen(r.dateISO);
+  const folder = !r.fsaaFile ? '' : dirHandle ? ' and from your save folder' : null;
+  let ask={
+    title:'Delete this recording?', item, when,
+    body:'This removes it from your '+(r.source==='cloud'?'account':'library')+(folder||'')+'. This cannot be undone.'
+      +(folder===null?' The copy in your save folder will stay, because that folder is not connected right now.':''),
     okLabel:'Delete'
-  });
-  if(!ok) return;
-  if(r.storagePath||r.thumbPath){
-    const paths=[r.storagePath,r.thumbPath].filter(Boolean);
-    try{ await sb.storage.from(BUCKET).remove(paths); }
-    catch(e){ console.warn('speakeasy delete file:',e.message||e); }
-  }
-  if(r.source==='cloud'){
-    const {error}=await sb.from('recordings').delete().eq('id',r.id);
-    if(error) console.error('speakeasy delete row:',error.message);
-  }
-  await removeLocalFiles(r);
-  await idbDelete('recordings', r.id);
-  try{ localStorage.removeItem('speakeasy-tx:'+r.id); localStorage.removeItem('speakeasy-coach:'+r.id); }catch(e){}
-  records=records.filter(x=>x!==r);
-  render(); readQuota(); notifyRecordsChanged();
+  };
+  deleting.add(r.id);
+  try{
+    let failed=false, cloudDone=r.source!=='cloud';
+    while(await askConfirm(ask)){
+      try{
+        if(!cloudDone){ await removeCloud(r,uid); cloudDone=true; }
+        await removeLocalFiles(r);
+      }catch(e){
+        console.error('speakeasy delete:',(e&&e.message)||e);
+        failed=true;
+        ask={title:"This recording wasn't fully deleted", item, when, okLabel:'Try again',
+          body: !cloudDone ? 'Something went wrong while removing it from your account, so it is still in your library. Check your connection and try again.'
+            : (r.source==='cloud'?'It is gone from your account, but the':'The')+' copy in your save folder could not be removed. Try again, or delete the file '+r.fsaaFile+' yourself.'};
+        continue;
+      }
+      await idbDelete('recordings', r.id);
+      try{ localStorage.removeItem('speakeasy-tx:'+r.id); localStorage.removeItem('speakeasy-coach:'+r.id); }catch(e){}
+      records=records.filter(x=>x.id!==r.id);   // by id: the list may have reloaded meanwhile
+      render(); readQuota(); notifyRecordsChanged();
+      return;
+    }
+    if(failed){ refresh(); notifyRecordsChanged(); }   // gave up partway: show what is really left
+  }finally{ deleting.delete(r.id); }
 }
 
 /* ── per-row menu (⋯): edit title / delete ── */

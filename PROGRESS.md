@@ -4,6 +4,12 @@ Living doc. Updated after every change made in this project so any new chat can 
 
 **Private planning notes:** if `PRIVATE-NOTES.md` exists, read it at the start of a session. It is untracked because this repo is public.
 
+## Delete checks that it worked — built, tested and pushed 2026-12-24
+
+`library.html` only. `removeCloud()` deletes the files first, confirms they are gone, then deletes the row and confirms that too. If any step fails, the take stays in the library and a pop-up offers "Try again". It also removes a video whose path was never saved to its row. A save-folder copy that can't be removed, or that stays because the folder isn't connected, is now mentioned.
+- **Tested** in headless Chrome with a stand-in Supabase (18 checks, including failures that report no error). Not tested against the real project.
+- **Not covered:** files left behind by earlier deletes are not cleaned up, and another browser that saved the take keeps its own local entry.
+
 ## Fairer AI Coach scoring — live 2026-12-24
 
 - **Pacing is calculated, not guessed.** `pacingScore()` in the coach function: speaking rate 60% (full marks at 140-160 wpm, long pauses taken out), steadiness 10%, flow 30% (pauses and dead air beyond 2s). It tops out at 85, and is unscored under 30 words or 15s of speech. Claude explains the number but can't change it. **The thresholds are our own judgment, not a published standard.**
