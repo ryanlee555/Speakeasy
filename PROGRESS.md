@@ -4,6 +4,23 @@ Living doc. Updated after every change made in this project so any new chat can 
 
 **Private planning notes:** if `PRIVATE-NOTES.md` exists, read it at the start of a session. It is untracked because this repo is public.
 
+## AI Coach consistency test — run 2026-12-24
+
+Four local takes (28s, 60s, 60s, 7s) were each graded 5 times by the real function code on `claude-opus-5-5` (20 gradings, 90,680 input and 43,956 output tokens). Transcript, measurements and stills were held fixed, so this measures only the grader's own variation. Tools are in `plans/consistency/` (gitignored, because the inputs hold transcripts and stills).
+
+- **The grader is steady.** Overall moved by at most 4 points on one take. Typical variation per category is 1-2.5 points; a change under about 7 points (Overall: 4) can be noise.
+- **Steady is not the same as correct. Bug found, not fixed:** on one 60s take Whisper dropped about 17 spoken words, reported as a 19.4s silence. The audio there is mostly at speaking volume, and transcribing just that stretch returned the words. All five gradings blamed a long freeze (Pacing 30-32) and advised adding an example the speaker had in fact given.
+- **Articulation** partly graded unfinished sentences, not clarity of speech. **Body language** marked down camera angle and other people in frame.
+- **Next:** compare transcript gaps with audio loudness, re-transcribe gaps that contain sound, and never count them as silence. Then formula-based pacing and checklists, then a comparison with human raters.
+- **Limits:** four takes, apparently one main speaker, no strong takes, and transcription was not repeated.
+
+## Local takes are kept apart per account — built, tested and pushed 2026-12-24
+
+Local takes now carry `owner` (the account id, or null when signed out). The library shows only the signed-in account's takes, the signed-out studio counts only takes with no owner, and switching accounts clears the page (player included). Older records get their owner from the upload path, or from a match with the account's cloud history, which is then written to the record.
+- **Takes with no owner** are shown only as a count, with an "Add to my library" button. This stays on the user's computer; nothing is uploaded.
+- **Tested** in headless Chrome with a stand-in Supabase and two accounts on one browser (16 checks). Not tested with real accounts, Safari or Firefox.
+- **Not covered:** the data is hidden by the app, not encrypted, so someone with developer tools on the same browser profile can still read it. The connected save folder is also shared by everyone using that browser profile.
+
 ## Coach usage log is server-only — live and confirmed 2026-12-24
 
 `supabase/functions/coach/index.ts` now does all `coach_runs` counting and logging with the service-role key, using the user id from the verified token. It checks both daily caps before logging, and refuses the request if a count is missing. New `supabase/2026-12-24_coach_runs_lockdown.sql` leaves users with read-only access to their own rows. Limits are unchanged (20 per account, 150 site-wide).

@@ -542,6 +542,11 @@ body{
       <button class="pbtn pbtn--ghost pbtn--sm" id="reconnectBtn" style="display:none">Reconnect save folder</button>
     </div>
 
+    <div class="notice hide" id="claimNotice">
+      <span><b id="claimCount"></b> Add them only if you made them.</span>
+      <button class="pbtn pbtn--ghost pbtn--sm" id="claimBtn">Add to my library</button>
+    </div>
+
     <div class="toolbar">
       <div class="chips" id="modeChips">
         <button class="chip is-active" data-filter="all">All</button>
@@ -806,6 +811,7 @@ const sb = window.supabase.createClient(
 const BUCKET='recordings';
 let session=null, records=[], filter='all', view='gallery';
 let dirHandle=null, localPlayable=false;
+let unclaimed=[];   // ids of local takes that belong to no account
 
 /* ── local (IndexedDB) store, same DB the studio writes to ── */
 function openDB(){
@@ -881,9 +887,15 @@ function fmtBytes(b){
 function esc(s){ return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
 /* ── loading + merging the two stores ── */
-async function fetchCloud(){
+/* Whose take a local record is: an account id, or null when nobody was signed in.
+   Records from before `owner` existed carry the account id in their upload path. */
+function localOwner(r){
+  if(r.owner!==undefined) return r.owner;
+  return r.storagePath ? r.storagePath.split('/')[0] : null;
+}
+async function fetchCloud(uid){
   const {data,error}=await sb.from('recordings').select('*')
-    .eq('user_id',session.user.id).order('created_at',{ascending:false});
+    .eq('user_id',uid).order('created_at',{ascending:false});
   if(error){ console.error('speakeasy library:',error.message); return []; }
   return data.map(r=>({
     id:r.id, dateISO:r.created_at, durationSec:r.duration_sec, topicText:r.topic_text,
@@ -893,22 +905,29 @@ async function fetchCloud(){
     transcript:r.transcript||null, coach:r.coach||null
   }));
 }
-async function loadAll(){
-  const [cloud, local] = await Promise.all([fetchCloud(), idbGetAll('recordings')]);
-  const byId=new Map();
+// Only this account's takes come back in `records`. The browser may be shared, so another
+// account's local takes are skipped, and ones with no owner are returned as bare ids.
+async function loadAll(uid){
+  const [cloud, local] = await Promise.all([fetchCloud(uid), idbGetAll('recordings')]);
+  const byId=new Map(), noOwner=[];
   cloud.forEach(r=>byId.set(r.id,r));
   local.forEach(l=>{
+    const owner=localOwner(l);
+    if(owner && owner!==uid) return;
+    // matches this account's cloud history, so write the owner down for next time
+    const mine=()=>{ if(!owner) idbPut('recordings',{...l, owner:uid}); };
     const hit=byId.get(l.id);
-    if(hit){ hit.fsaaFile = hit.fsaaFile || l.fsaaFile || null; return; }
+    if(hit){ mine(); hit.fsaaFile = hit.fsaaFile || l.fsaaFile || null; return; }
     // pre-UUID rows have no shared key, so fall back to a timestamp+duration match
     const t=new Date(l.dateISO).getTime();
     const legacy=cloud.find(c=>!c.fsaaFile
       && Math.abs(new Date(c.dateISO).getTime()-t)<4000
       && c.durationSec===l.durationSec);
-    if(legacy){ legacy.fsaaFile=l.fsaaFile||null; return; }
+    if(legacy){ mine(); legacy.fsaaFile=l.fsaaFile||null; return; }
+    if(!owner){ noOwner.push(l.id); return; }
     byId.set(l.id,{...l, mode:l.mode||'topic', source:'local', storagePath:null, thumbPath:null});
   });
-  return [...byId.values()].sort((a,b)=>new Date(b.dateISO)-new Date(a.dateISO));
+  return {records:[...byId.values()].sort((a,b)=>new Date(b.dateISO)-new Date(a.dateISO)), noOwner};
 }
 
 /* signed URLs for the poster images, in one batch */
@@ -999,10 +1018,13 @@ function render(){
   const localOnly=records.filter(r=>r.source==='local').length;
   $('#localNotice').classList.toggle('hide', !localOnly);
   if(localOnly){
-    $('#localCount').textContent=localOnly+' of them '+(localOnly===1?'was':'were')
-      +' recorded before you signed in, so '+(localOnly===1?'it lives':'they live')+' only on this machine.';
+    $('#localCount').textContent=localOnly+(localOnly===1?' take is':' takes are')+' not in your cloud library.';
     $('#reconnectBtn').style.display = localPlayable ? 'none' : '';
   }
+  // a count and nothing else: these could be someone else's takes
+  $('#claimNotice').classList.toggle('hide', !unclaimed.length);
+  if(unclaimed.length) $('#claimCount').textContent=unclaimed.length
+    +(unclaimed.length===1?' take in this browser is':' takes in this browser are')+' not linked to any account.';
 }
 
 /* ── playback ── */
@@ -1825,6 +1847,18 @@ $('#reconnectBtn').addEventListener('click', async()=>{
   }catch(e){ /* user dismissed */ }
 });
 
+$('#claimBtn').addEventListener('click', async()=>{
+  if(!session) return;
+  const uid=session.user.id, ids=unclaimed;
+  $('#claimBtn').disabled=true;
+  for(const id of ids){
+    const l=await idbGet('recordings',id);
+    if(l && !localOwner(l)){ l.owner=uid; await idbPut('recordings',l); }
+  }
+  $('#claimBtn').disabled=false;
+  refresh(); notifyRecordsChanged();
+});
+
 /* ── auth ── */
 const authBtn=$('#authBtn'), authBackdrop=$('#authBackdrop'), authForm=$('#authForm');
 const authEmail=$('#authEmail'), authPassword=$('#authPassword'), authMsg=$('#authMsg'), authSubmit=$('#authSubmit');
@@ -2011,11 +2045,22 @@ function renderAuthState(){
     closeProfile();
   }
 }
+// forget everything on screen when the account changes, including from another tab
+let shownUid=null;
+function clearLibrary(){
+  closePlayer(); closeEditModal(); closeRowMenu();
+  records=[]; unclaimed=[]; thumbs={};
+  $('#grid').innerHTML=''; $('#listBody').innerHTML=''; $('#libMeta').textContent='';
+  $('#localNotice').classList.add('hide'); $('#claimNotice').classList.add('hide'); $('#quotaWrap').style.display='none';
+}
 async function refresh(){
+  const uid=session?session.user.id:null;
+  const stale=()=>(session?session.user.id:null)!==uid;
+  if(uid!==shownUid){ shownUid=uid; clearLibrary(); }
   renderAuthState();
   $('#gate').classList.toggle('hide', !!session);
   $('#lib').classList.toggle('hide', !session);
-  if(!session){ records=[]; return; }
+  if(!session) return;
   $('#loading').classList.remove('hide'); $('#empty').classList.add('hide');
   // a previously granted save folder makes local-only takes playable
   const h=await idbGetHandle();
@@ -2023,8 +2068,11 @@ async function refresh(){
     try{ const p=await h.queryPermission({mode:'readwrite'}); if(p==='granted'){ dirHandle=h; localPlayable=true; } }
     catch(e){ /* handle no longer valid */ }
   }
-  records=await loadAll();
-  thumbs=await thumbUrls(records);
+  const got=await loadAll(uid);
+  if(stale()) return;   // the account changed while loading
+  const urls=await thumbUrls(got.records);
+  if(stale()) return;
+  records=got.records; unclaimed=got.noOwner; thumbs=urls;
   $('#loading').classList.add('hide');
   render(); readQuota();
 }

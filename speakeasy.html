@@ -8753,6 +8753,12 @@ async function getAllRecordings(){
     r.onerror=e=>rej(e.target.error);
   });
 }
+/* Whose take a local record is: an account id, or null when nobody was signed in.
+   Records from before `owner` existed carry the account id in their upload path. */
+function localOwner(r){
+  if(r.owner!==undefined) return r.owner;
+  return r.storagePath ? r.storagePath.split('/')[0] : null;
+}
 async function saveRecordingMeta(rec){
   const db=await openDB();
   await new Promise((res,rej)=>{
@@ -8839,7 +8845,8 @@ async function fetchCloudRecordings(){
     storagePath:r.storage_path||null, thumbPath:r.thumb_path||null}));
 }
 async function loadRecords(){
-  const records = session ? await fetchCloudRecordings() : await getAllRecordings();
+  // signed out, only count takes that belong to no account: this browser may be shared
+  const records = session ? await fetchCloudRecordings() : (await getAllRecordings()).filter(r=>!localOwner(r));
   return records.slice().sort((a,b)=>new Date(b.dateISO)-new Date(a.dateISO));
 }
 /* ── Daily activity: streak + totals ── */
@@ -8851,7 +8858,11 @@ function renderStreakCard(records){
 }
 async function refreshStats(){
   if(!$('#streakCard')) return;
-  try{ renderStreakCard(await loadRecords()); }
+  const uid=session?session.user.id:null;
+  try{
+    const recs=await loadRecords();
+    if((session?session.user.id:null)===uid) renderStreakCard(recs); // the account changed while loading
+  }
   catch(e){ console.error('speakeasy activity:',e); }
 }
 // stay in sync with the Library: it broadcasts when a recording is deleted or
@@ -9224,7 +9235,7 @@ saveRecBtn.addEventListener('click', async ()=>{
   if(!pendingBlob) return;
   saveRecBtn.disabled=true; saveRecBtn.textContent='Saving…';
   const fsaaFile = dirHandle ? pendingBase+'.webm' : null;
-  const rec={...pendingMeta, fsaaFile};
+  const rec={...pendingMeta, fsaaFile, owner:session?session.user.id:null}; // keeps takes apart on a shared browser
   // cloud first, so the metadata row can point straight at the uploaded file
   if(session){
     setSaveStatus('uploading to your library…');
