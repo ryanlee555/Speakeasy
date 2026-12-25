@@ -4,12 +4,20 @@ Living doc. Updated after every change made in this project so any new chat can 
 
 **Private planning notes:** if `PRIVATE-NOTES.md` exists, read it at the start of a session. It is untracked because this repo is public.
 
+## Dropped words in transcripts repaired — built, tested and pushed 2026-12-24
+
+`library.html` only; no migration or function deploy. After transcribing, `txFillGaps()` finds gaps of 2s or more holding at least 1s of speech-level sound (relative to the speaker's level and the room noise) and transcribes just those again. `txTrim()` cuts back words that Whisper stretched over a real pause. If a gap still has sound but no words, `coachMetrics()` reports it as `soundWithNoTranscript` instead of a pause, and leaves it out of words per minute.
+- **Older transcripts** (`v` below 2) get the same gap check when the take is graded or re-graded. Opening the Transcript tab alone does not update them.
+- **Result on the affected take:** 76 to 101 words, 80 to 107 wpm; the false 19.4s silence became real pauses of 4.5s and 3.1s.
+- **Tested:** 9 edge cases with made-up audio, and the real local takes in headless Chrome. **Not tested:** a new grade from Claude with the repaired input, Safari, Firefox.
+- **Limits:** loud background noise or another person talking can be transcribed as the speaker, and gaps under 2s are not checked.
+
 ## AI Coach consistency test — run 2026-12-24
 
 Four local takes (28s, 60s, 60s, 7s) were each graded 5 times by the real function code on `claude-opus-5-5` (20 gradings, 90,680 input and 43,956 output tokens). Transcript, measurements and stills were held fixed, so this measures only the grader's own variation. Tools are in `plans/consistency/` (gitignored, because the inputs hold transcripts and stills).
 
 - **The grader is steady.** Overall moved by at most 4 points on one take. Typical variation per category is 1-2.5 points; a change under about 7 points (Overall: 4) can be noise.
-- **Steady is not the same as correct. Bug found, not fixed:** on one 60s take Whisper dropped about 17 spoken words, reported as a 19.4s silence. The audio there is mostly at speaking volume, and transcribing just that stretch returned the words. All five gradings blamed a long freeze (Pacing 30-32) and advised adding an example the speaker had in fact given.
+- **Steady is not the same as correct. Bug found (since fixed, see above):** on one 60s take Whisper dropped about 17 spoken words, reported as a 19.4s silence. The audio there is mostly at speaking volume, and transcribing just that stretch returned the words. All five gradings blamed a long freeze (Pacing 30-32) and advised adding an example the speaker had in fact given.
 - **Articulation** partly graded unfinished sentences, not clarity of speech. **Body language** marked down camera angle and other people in frame.
 - **Next:** compare transcript gaps with audio loudness, re-transcribe gaps that contain sound, and never count them as silence. Then formula-based pacing and checklists, then a comparison with human raters.
 - **Limits:** four takes, apparently one main speaker, no strong takes, and transcription was not repeated.

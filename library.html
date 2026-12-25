@@ -1328,6 +1328,73 @@ async function txAudioFor(r,url){
   return audio;
 }
 
+/* Whisper sometimes skips a stretch of speech, which then looks like a long silence.
+   These find gaps that have speech-level sound in them, and ask for just that part again. */
+const TX_V=2;                    // transcripts from version 2 on have had their gaps checked
+const TX_GAP=2, TX_SOUND=1;      // seconds: how long a gap has to be, and how much sound it has to hold
+function txSound(audio, words){
+  const sr=16000, step=0.05, n=Math.floor(audio.length/(sr*step)), db=new Float32Array(n);
+  for(let i=0;i<n;i++){
+    let e=0; const o=Math.round(i*step*sr), len=sr*step;
+    for(let k=0;k<len;k++) e+=audio[o+k]*audio[o+k];
+    db[i]=10*Math.log10(e/len+1e-12);
+  }
+  const at=(a,q)=>{ const b=Float32Array.from(a).sort(); return b.length?b[Math.floor((b.length-1)*q)]:-100; };
+  const said=[];
+  words.forEach(w=>{ for(let i=Math.floor(w[1]/step);i<Math.min(n,w[2]/step);i++) said.push(db[i]); });
+  // near this speaker's own level, and clearly above the room's background noise
+  const min=Math.max(at(said.length?said:db,0.5)-12, at(db,0.05)+8, -50);
+  const sound=(a,b)=>{ let c=0; for(let i=Math.max(0,Math.floor(a/step));i<Math.min(n,Math.ceil(b/step));i++) if(db[i]>min) c++; return c*step; };
+  // the longest quiet stretch between two times, as [start, end]
+  sound.quiet=(a,b)=>{
+    let best=[a,a], from=null; const end=Math.min(n,Math.floor(b/step));
+    for(let i=Math.ceil(a/step);i<=end;i++){
+      if(i<end && db[i]<=min){ if(from===null) from=i; }
+      else if(from!==null){ if((i-from)*step>best[1]-best[0]) best=[from*step,i*step]; from=null; }
+    }
+    return best;
+  };
+  return sound;
+}
+// Whisper also stretches a word across a real pause, which hides the pause. Cut it back to the side with the sound.
+function txTrim(words, sound){
+  const r2=x=>Math.round(x*100)/100;
+  return words.map(w=>{
+    if(w[2]-w[1]<1) return w;
+    const [a,b]=sound.quiet(w[1],w[2]);
+    if(b-a<0.7) return w;
+    const start=sound(w[1],a), end=sound(b,w[2]);
+    if(!start && !end) return w;
+    return start>=end ? [w[0],w[1],r2(Math.max(a,w[1]+0.1))] : [w[0],r2(Math.min(b,w[2]-0.1)),w[2]];
+  });
+}
+// [start, end] of every long gap with sound in it, including before the first word and after the last
+function txLoudGaps(words, dur, sound){
+  const edges=[0,...words.map(w=>w[2])], next=[...words.map(w=>w[1]),dur];
+  return edges.map((a,i)=>[a,next[i]]).filter(([a,b])=>b-a>=TX_GAP && sound(a,b)>=TX_SOUND);
+}
+async function txFillGaps(words, audio, ask){
+  const sr=16000, dur=audio.length/sr, sound=txSound(audio,words), tried=new Set();
+  const norm=w=>w[0].toLowerCase().replace(/[^a-z0-9']/g,'');
+  for(let round=0;round<2;round++){                       // a filled gap can leave a smaller one behind
+    const gaps=txLoudGaps(words,dur,sound).filter(g=>!tried.has(g.join())).slice(0,8);
+    if(!gaps.length) break;
+    for(const [a,b] of gaps){
+      tried.add([a,b].join());
+      const from=Math.max(0,a-0.5), to=Math.min(dur,b+0.5);
+      let got=txClean(await ask(audio.slice(Math.round(from*sr),Math.round(to*sr))))
+        .map(w=>[w[0], Math.round((w[1]+from)*100)/100, Math.round((w[2]+from)*100)/100])
+        .filter(w=>w[1]>=a-0.15 && w[2]<=b+0.3 && sound(w[1]-0.2,w[2]+0.2)>0);   // inside the gap, and not invented over silence
+      const i=words.filter(w=>w[1]<a || w[2]<=a).length, before=words[i-1], after=words[i];
+      if(got.length && before && norm(got[0])===norm(before) && got[0][1]-before[2]<0.3) got=got.slice(1);   // the padding can repeat a neighbor
+      if(got.length && after && norm(got[got.length-1])===norm(after) && after[1]-got[got.length-1][2]<0.3) got=got.slice(0,-1);
+      if(got.length>6*(b-a)) continue;                     // faster than anyone talks: Whisper looping
+      words=[...words.slice(0,i),...got,...words.slice(i)];
+    }
+  }
+  return txTrim(words,sound);
+}
+
 async function txStart(r=curRec, url=curUrl){
   if(!r || !url || txJob) return;
   txErr=null;
@@ -1335,17 +1402,22 @@ async function txStart(r=curRec, url=curUrl){
   txRender(); coachRender();
   const job=txJob;
   try{
-    const audio=(await txAudioFor(r,url)).slice();      // copy: the worker takes ownership of what we send
+    const audio=await txAudioFor(r,url);
+    const ask=clip=>new Promise((resolve,reject)=>{
+      job.resolve=resolve; job.reject=reject;
+      if(job.stage==='prep') job.stage='load';
+      txWorker().postMessage({type:'run', id:r.id, audio:clip},[clip.buffer]);   // the worker takes ownership of the clip
+      txRender(); coachRender();
+    });
     let peak=0; for(let i=0;i<audio.length;i+=16){ const a=Math.abs(audio[i]); if(a>peak) peak=a; }
-    let raw=[];
+    const old=txFor(r);                                   // made before gaps were checked: keep its words, only check the gaps
+    let words=old ? old.words : [], v=TX_V;
     if(peak>0.005){                                       // near-silent audio makes Whisper invent text
-      raw=await new Promise((resolve,reject)=>{
-        job.resolve=resolve; job.reject=reject; job.stage='load';
-        txWorker().postMessage({type:'run', id:r.id, audio},[audio.buffer]);
-        txRender(); coachRender();
-      });
+      if(!old) words=txClean(await ask(audio.slice()));
+      try{ if(words.length) words=await txFillGaps(words,audio,ask); }
+      catch(e){ v=1; console.warn('speakeasy transcript gaps:',e); }   // keep what we have, check again next time
     }
-    const t={v:1, model:TX_MODEL, words:txClean(raw)};
+    const t={v, model:(old&&old.model)||TX_MODEL, words};
     r.transcript=t; txCachePut(r.id,t);
     if(session && r.source==='cloud'){
       sb.from('recordings').update({transcript:t}).eq('id',r.id).then(({error})=>{
@@ -1561,11 +1633,18 @@ function coachMetrics(words, audio){
   const sr=16000, r1=x=>Math.round(x*10)/10;
   const first=words[0], last=words[words.length-1];
   const span=Math.max(1,last[2]-first[1]);
+  // gaps with speech-level sound but no words: the transcript missed something, so they are not silence
+  const total=audio.length/sr, sound=txSound(audio,words), missed=txLoudGaps(words,total,sound);
+  const lost=(a,b)=>missed.reduce((s,[x,y])=>s+Math.max(0,Math.min(b,y)-Math.max(a,x)),0);
+  const quiet=(a,b)=>lost(a,b)>0 ? Math.max(0,b-a-sound(a,b)) : b-a;
   const pauses=[];
-  for(let i=1;i<words.length;i++){ const g=words[i][1]-words[i-1][2]; if(g>=0.7) pauses.push({at:words[i-1][2], sec:g}); }
+  for(let i=1;i<words.length;i++){
+    const a=words[i-1][2], g=words[i][1]-a;
+    if(g>=0.7 && !lost(a,words[i][1])) pauses.push({at:a, sec:g});
+  }
   const windows=[];
   for(let t=first[1]; t<last[2]; t+=15){
-    const n=words.filter(w=>w[1]>=t && w[1]<t+15).length, len=Math.min(15,last[2]-t);
+    const n=words.filter(w=>w[1]>=t && w[1]<t+15).length, len=Math.min(15,last[2]-t)-lost(t,Math.min(t+15,last[2]));
     if(len>=5) windows.push(Math.round(n/len*60));
   }
   const text=' '+words.map(w=>w[0].toLowerCase().replace(/[^a-z' ]/g,'')).join(' ')+' ';
@@ -1604,8 +1683,11 @@ function coachMetrics(words, audio){
   const semis=f0med ? f0.map(f=>12*Math.log2(f/f0med)).filter(x=>Math.abs(x)<12) : [];
   return {
     durationSec:r1(audio.length/sr), speakingSpanSec:r1(span), wordCount:words.length,
-    wordsPerMinute:Math.round(words.length/span*60), wordsPerMinuteBy15sWindow:windows,
-    timeBeforeFirstWordSec:r1(first[1]), trailingSilenceSec:r1(Math.max(0,audio.length/sr-last[2])),
+    wordsPerMinute:Math.round(words.length/Math.max(1,span-lost(first[1],last[2]))*60), wordsPerMinuteBy15sWindow:windows,
+    timeBeforeFirstWordSec:r1(quiet(0,first[1])), trailingSilenceSec:r1(Math.max(0,quiet(last[2],total))),
+    ...(missed.length ? {soundWithNoTranscript:{
+      note:'There is sound at speaking level here but no words were transcribed. It is not silence or a freeze, and the speaker may have said something the transcript is missing. Do not lower a score for it or claim the speaker stopped.',
+      at:missed.map(([a,b])=>({at:fmtDur(a), sec:r1(b-a)}))}} : {}),
     pausesOver0_7s:pauses.length,
     longestPauses:pauses.sort((a,b)=>b.sec-a.sec).slice(0,3).map(p=>({at:fmtDur(p.at), sec:r1(p.sec)})),
     possibleFillersAndHedges:fillers, immediateWordRepeats:repeats,
@@ -1645,7 +1727,7 @@ async function coachStart(){
   coachErr=null; coachJob={id:r.id, stage:txFor(r)?'measure':'tx'}; coachRender();
   try{
     if(!session) throw new Error('Sign in to get feedback from the AI coach.');
-    if(!txFor(r)){
+    if(!txFor(r) || !(txFor(r).v>=TX_V)){
       if(txJob) throw new Error('Another take is still being transcribed. Try again in a moment.');
       await txStart(r,url);
       if(!txFor(r)) throw new Error((txErr && txErr.id===r.id && txErr.msg) || "Couldn't make a transcript for this take.");
