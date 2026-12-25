@@ -114,32 +114,45 @@ Deno.serve(async (req) => {
 
   // Daily caps. Check, log this run, then re-check: a burst of parallel requests
   // all pass the first check, but each sees the others' rows on the second.
-  // Requests refused by the first check log nothing, so one account spamming
-  // can't push up the site-wide count below.
+  // Requests refused by the first check log nothing, so retrying while capped
+  // can't push the counts up further.
+  // coach_runs is only ever written here, with the service-role key. Browsers have
+  // no insert access (supabase/2026-12-24_coach_runs_lockdown.sql), so the counts
+  // can be trusted. The key stays inside this function, and user.id comes from
+  // the verified token above, never from the request body.
+  const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const countRuns = async () => {
+    const runs = () =>
+      admin.from("coach_runs").select("id", { count: "exact", head: true }).gte("created_at", since);
+    const [mine, all] = await Promise.all([runs().eq("user_id", user.id), runs()]);
+    const error = mine.error ?? all.error;
+    // A missing count must refuse the request, not read as zero.
+    if (error || mine.count === null || all.count === null) {
+      console.error("coach_runs count:", error?.message ?? "no count returned");
+      return null;
+    }
+    return { mine: mine.count, all: all.count };
+  };
   const notSetUp = () =>
     json({ error: "The AI coach isn't fully set up yet (run supabase/2026-10-18_coach.sql)." }, 500);
   const overUser = () =>
     json({ error: `You've used all ${DAILY_LIMIT} gradings for today. Try again tomorrow.` }, 429);
-  const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
-  const countMine = () =>
-    supabase.from("coach_runs").select("id", { count: "exact", head: true }).gte("created_at", since);
-  const before = await countMine();
-  if (before.error) { console.error("coach_runs count:", before.error.message); return notSetUp(); }
-  if ((before.count ?? 0) >= DAILY_LIMIT) return overUser();
-  const { error: logErr } = await supabase.from("coach_runs").insert({});
+  const overAll = () =>
+    json({ error: "The AI coach has hit its daily limit for everyone. Try again tomorrow." }, 429);
+
+  const before = await countRuns();
+  if (!before) return notSetUp();
+  if (before.mine >= DAILY_LIMIT) return overUser();
+  if (before.all >= GLOBAL_DAILY_LIMIT) return overAll();
+  const { error: logErr } = await admin.from("coach_runs").insert({ user_id: user.id });
   if (logErr) { console.error("coach_runs insert:", logErr.message); return notSetUp(); }
-  const after = await countMine();
-  if (after.error) { console.error("coach_runs count:", after.error.message); return notSetUp(); }
-  if ((after.count ?? 0) > DAILY_LIMIT) return overUser();
-  // The site-wide count needs to see every account's rows, so it uses the
-  // service-role key. It stays inside this function and only runs a count.
-  const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-  const { count: total, error: totalErr } = await admin
-    .from("coach_runs").select("id", { count: "exact", head: true }).gte("created_at", since);
-  if (totalErr) { console.error("coach_runs global count:", totalErr.message); return notSetUp(); }
-  if ((total ?? 0) > GLOBAL_DAILY_LIMIT) {
-    return json({ error: "The AI coach has hit its daily limit for everyone. Try again tomorrow." }, 429);
-  }
+  const after = await countRuns();
+  if (!after) return notSetUp();
+  if (after.mine > DAILY_LIMIT) return overUser();
+  if (after.all > GLOBAL_DAILY_LIMIT) return overAll();
 
   const ids = Object.keys(CATEGORIES).filter((id) => id !== "body_language" || frames.length > 0);
   const mode = ["topic", "words", "freeplay"].includes(String(body.mode)) ? String(body.mode) : "topic";

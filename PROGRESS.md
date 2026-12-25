@@ -4,6 +4,14 @@ Living doc. Updated after every change made in this project so any new chat can 
 
 **Private planning notes:** if `PRIVATE-NOTES.md` exists, read it at the start of a session. It is untracked because this repo is public.
 
+## Coach usage log is server-only — live and confirmed 2026-12-24
+
+`supabase/functions/coach/index.ts` now does all `coach_runs` counting and logging with the service-role key, using the user id from the verified token. It checks both daily caps before logging, and refuses the request if a count is missing. New `supabase/2026-12-24_coach_runs_lockdown.sql` leaves users with read-only access to their own rows. Limits are unchanged (20 per account, 150 site-wide).
+
+**Done:** function deployed (version 4), and the downloaded live code matches the repo; the user ran the SQL and its check returned false, false, true. The user then graded a real take on the live site successfully.
+
+**Tested:** the SQL in an in-memory Postgres (PGlite), and the function's code with stand-in Supabase and Claude clients. On the live project, signed-out calls are refused and signed-out reads of `coach_runs` are denied.
+
 ## Enlarged studio view softened — built and pushed 2026-11-04
 
 The user found the enlarged recording view (`.screen.is-big` in `speakeasy.html`) harsh: flat near-black (`#0b0908`) background and a sharp-cornered full-width video. Now: the enlarged view uses the same warm glow as the page background (ember glow top, sage glow top right, faint ember bottom left, over `--bg`); the top prompt bar, bottom dock, camera-permission overlay and audio-only panel are transparent so the glow shows through; the video element is sized to the picture itself (`width:auto;height:100%;max-width:100%`, centered) with 24px rounded corners, a faint border, a soft shadow and a very faint ember glow, so the rounding hugs the picture instead of a letterboxed box. At 720px and narrower the video is `calc(100% - 24px)` wide with `height:auto` and 20px corners, because phones are width-limited. **Checked in the browser pane** with a fake canvas video stream (no camera there): desktop and 375px phone width both look right and the Rec row sits below the picture. **Not checked:** a real camera, recording and review playback in the enlarged view (the scrubber lives in the same dock), Safari/Firefox. Not touched: the library player's enlarged view in `library.html`, which has its own styles.

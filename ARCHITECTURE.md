@@ -76,7 +76,7 @@ The anon key sits in the page source by design: it only identifies the project a
 The SQL files in [supabase/](supabase/) are the schema history. The dated files were each run once by hand in the Supabase SQL Editor; Supabase does not apply them automatically.
 
 - `public.recordings`: one row per saved take. Columns: `id`, `user_id`, `created_at`, `duration_sec`, `topic_text`, `mode`, `storage_path`, `thumb_path`, `is_daily`, `audio_only`, `target_sec`, `transcript` (jsonb), `coach` (jsonb).
-- `public.coach_runs`: one row per AI-coach request, so the function can enforce daily caps.
+- `public.coach_runs`: one row per AI-coach request, so the function can enforce daily caps. Only the function writes it; users can read their own rows.
 
 RLS is the core security idea. Each table has policies like `auth.uid() = user_id`, so even though every browser holds the same anon key, a logged-in user can only read, insert, update or delete **their own rows**. Without these policies anyone could read everyone's data from the browser console. PROGRESS.md's security pass records live probes with only the anon key: reads return nothing, inserts are refused.
 
