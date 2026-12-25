@@ -172,6 +172,7 @@ body{
 .coach-grid .cta-secondary{margin-top:28px}
 .coach-fine{margin-top:16px;font-size:12px;line-height:1.6;color:var(--ink-faint)}
 /* a static picture of the library's coach panel. Colors come from coachColor() in library.html */
+.cd-none{font-size:11.5px;color:var(--ink-faint)}
 .coach-demo{border:1px solid var(--border-soft);border-radius:16px;background:var(--panel);padding:20px 22px;box-shadow:0 18px 44px -22px var(--shadow)}
 .cd-label{font-size:10px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-faint);margin-bottom:6px}
 .cd-row{padding:11px 0;border-bottom:1px solid var(--border)}
@@ -276,7 +277,7 @@ body{
         </li>
         <li>
           <span class="num">4</span>
-          <span class="txt"><strong>Get coached.</strong> Sign in and ask the AI Coach to grade your take. You get a score for each area, the reasons behind it, and tips to try next.</span>
+          <span class="txt"><strong>Get coached.</strong> Sign in and ask the AI Coach to grade your take. You get scores, the reasons behind them, and tips to try next.</span>
         </li>
         <li>
           <span class="num">5</span>
@@ -296,7 +297,7 @@ body{
     <div class="coach-grid">
       <div>
         <ul class="coach-points">
-          <li><strong>Seven graded points</strong>Articulation, pacing, word choice, structure, tone and vocal variety, body language, and confidence and fluency. Body language is graded on video takes only.</li>
+          <li><strong>Feedback on seven areas</strong>Pacing, word choice, structure, tone and vocal variety, body language, and confidence and fluency are scored. Pacing is calculated from your recording, and body language needs a video take. Articulation is feedback only, because the coach can't hear you.</li>
           <li><strong>Reasons you can check</strong>Every score points to phrases you said and measurements like your words per minute, followed by tips for your next take.</li>
           <li><strong>A link to the moment</strong>Click any timestamp in the feedback to jump straight to that part of your video.</li>
         </ul>
@@ -307,8 +308,7 @@ body{
       <div class="coach-demo" role="group" aria-label="An example AI Coach grade">
         <div class="cd-label">Example grade</div>
         <div class="cd-row">
-          <div class="cd-top"><span>Articulation</span><span class="cd-sc" style="color:rgb(197,159,99)">64</span></div>
-          <div class="cd-bar" style="--s:64"><i style="background:linear-gradient(90deg,rgb(208,120,96),rgb(197,159,99))"></i><b></b></div>
+          <div class="cd-top"><span>Articulation</span><span class="cd-none">Not scored</span></div>
         </div>
         <div class="cd-row">
           <div class="cd-top"><span>Pacing</span><span class="cd-sc" style="color:rgb(168,174,114)">71</span></div>

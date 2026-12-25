@@ -89,7 +89,7 @@ A **private** bucket `recordings` holds videos and poster frames at `<user_id>/<
 1. The browser sends the transcript, computed audio metrics, and (for video takes) a few still frames.
 2. The function verifies the user's token, then enforces limits: **20 gradings per account per day** and **150 per day site-wide** (the site-wide cap exists because open signup lets someone mint many accounts).
 3. It calls the Anthropic API with the `ANTHROPIC_API_KEY` secret, which lives only in Supabase's secrets. Model: `claude-opus-5-5`, asked for structured JSON.
-4. It returns scores, reasoning and tips for categories such as pacing, word choice and structure. The browser caches the grade in localStorage and the `coach` column.
+4. It returns scores, reasoning and tips for categories such as pacing, word choice and structure. Pacing is calculated by the function from the measurements (`pacingScore()`), Claude scores the rest, and articulation has feedback but no score. The browser caches the grade in localStorage and the `coach` column.
 
 The coach is the one feature that costs real money per use, which is why it has two layers of caps.
 

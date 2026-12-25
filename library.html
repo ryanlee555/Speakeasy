@@ -432,6 +432,8 @@ body{
 .coach-top{display:flex;align-items:baseline;gap:8px;font-family:'Inter',sans-serif;font-size:13px;margin-bottom:8px}
 .coach-top .nm{flex:1}
 .coach-top .sc{font-family:'Fraunces',serif;font-size:17px;font-variant-numeric:tabular-nums}
+.coach-top .sc--none{font-family:'Inter',sans-serif;font-size:11.5px;color:var(--ink-faint)}
+.coach-detail .coach-basis{font-size:12px;color:var(--ink-faint)}
 .coach-top .chev{color:var(--ink-faint);font-size:11px;transition:transform .2s}
 .coach-cat.open .chev{transform:rotate(180deg)}
 /* the whole fill shifts with the score (colors from coachColor), so a high score reads green from end to end */
@@ -1584,19 +1586,26 @@ function coachRender(){
 function coachShow(res){
   const byId={}; (res.categories||[]).forEach(c=>{ byId[c.id]=c; });
   const cats=COACH_CATS.filter(([id])=>byId[id]).map(([id,label])=>({...byId[id], label,
-    score:Math.max(0,Math.min(100,Math.round(+byId[id].score||0)))}));
+    // articulation never shows a number, even on older grades: nothing listens to the audio
+    score:(id==='articulation' || byId[id].score==null) ? null : Math.max(0,Math.min(100,Math.round(+byId[id].score||0)))}));
   if(!cats.length) return coachState('This grade came back empty. Try grading again.');
-  const overall=Math.round(cats.reduce((s,c)=>s+c.score,0)/cats.length);
+  const scored=cats.filter(c=>c.score!==null);
+  const overall=scored.length ? Math.round(scored.reduce((s,c)=>s+c.score,0)/scored.length) : null;
+  const basis=c=> c.id==='articulation' ? 'Feedback only. The coach reads your transcript and can\'t hear you.'
+    : c.id==='pacing' ? (c.score===null ? 'Not enough speech to score.' : res.scoring>=2 ? 'Calculated from your speed and pauses.' : '')
+    : c.id==='body_language' ? 'Judged from '+(+res.frames>0 ? (+res.frames)+' ' : '')+'still frames, not movement.' : '';
   coachPanel.innerHTML='<div class="coach-list">'+cats.map(c=>
       '<div class="coach-cat'+(coachOpen.has(c.id)?' open':'')+'">'
     +   '<button class="coach-row" type="button" data-cat="'+c.id+'" aria-expanded="'+coachOpen.has(c.id)+'">'
-    +     '<div class="coach-top"><span class="nm">'+esc(c.label)+'</span><span class="sc" style="color:'+coachColor(c.score)+'">'+c.score+'</span><span class="chev">▾</span></div>'
-    +     coachBar(c.score)
+    +     '<div class="coach-top"><span class="nm">'+esc(c.label)+'</span>'+(c.score===null ? '<span class="sc sc--none">Not scored</span>'
+            : '<span class="sc" style="color:'+coachColor(c.score)+'">'+c.score+'</span>')+'<span class="chev">▾</span></div>'
+    +     (c.score===null ? '' : coachBar(c.score))
     +   '</button>'
-    +   '<div class="coach-detail"><h4>Why this score</h4><p>'+coachRich(c.reasoning||'')+'</p>'
+    +   '<div class="coach-detail">'+(basis(c)?'<p class="coach-basis">'+basis(c)+'</p>':'')
+    +     '<h4>'+(c.score===null?'What the coach noticed':'Why this score')+'</h4><p>'+coachRich(c.reasoning||'')+'</p>'
     +     ((c.tips&&c.tips.length)?'<h4>How to improve</h4><ul>'+c.tips.map(t=>'<li>'+coachRich(t)+'</li>').join('')+'</ul>':'')
     +   '</div></div>').join('')+'</div>'
-    + '<div class="coach-overall"><div class="coach-top"><span class="nm">Overall</span><span class="sc" style="color:'+coachColor(overall)+'">'+overall+'</span></div>'+coachBar(overall)+'</div>'
+    + (overall===null ? '' : '<div class="coach-overall"><div class="coach-top"><span class="nm">Overall</span><span class="sc" style="color:'+coachColor(overall)+'">'+overall+'</span></div>'+coachBar(overall)+'</div>')
     + '<div class="coach-sum">'+(res.summary?coachRich(res.summary):'')
     +   (res.strength?'<br><br><b>Keep doing:</b> '+coachRich(res.strength):'')
     +   (res.focus?'<br><b>Work on next:</b> '+coachRich(res.focus):'')+'</div>'
@@ -1688,7 +1697,7 @@ function coachMetrics(words, audio){
     ...(missed.length ? {soundWithNoTranscript:{
       note:'There is sound at speaking level here but no words were transcribed. It is not silence or a freeze, and the speaker may have said something the transcript is missing. Do not lower a score for it or claim the speaker stopped.',
       at:missed.map(([a,b])=>({at:fmtDur(a), sec:r1(b-a)}))}} : {}),
-    pausesOver0_7s:pauses.length,
+    pausesOver0_7s:pauses.length, pauseSecBeyond2s:r1(pauses.reduce((s,p)=>s+Math.max(0,p.sec-2),0)),
     longestPauses:pauses.sort((a,b)=>b.sec-a.sec).slice(0,3).map(p=>({at:fmtDur(p.at), sec:r1(p.sec)})),
     possibleFillersAndHedges:fillers, immediateWordRepeats:repeats,
     pitchMedianHz:Math.round(f0med), pitchVariationSemitones:r1(std(semis)),

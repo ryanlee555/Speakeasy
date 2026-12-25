@@ -28,18 +28,18 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 
 const CATEGORIES: Record<string, string> = {
-  articulation: "Articulation: how clearly the words come across. Judge from the transcript (garbled or mis-transcribed words, clipped or trailing sentences) and the pace numbers; say plainly that this is inferred from text and timing, not heard.",
-  pacing: "Pacing: speaking rate and its consistency (conversational speech is roughly 130-170 wpm), use of pauses, dead air at the start or end, and whether the take fit its time limit.",
-  word_choice: "Word choice: vocabulary, precision, vivid or concrete language, hedges and filler phrases, repeated words, and fit for the prompt.",
+  articulation: "Articulation: how clearly the words come across. This area has no score, because the audio itself is not analyzed. Point out specific words or phrases that look garbled or swallowed in the transcript, and say this is inferred from text, not heard, and that the transcriber or the microphone may be the cause. If nothing looks garbled, say so. Unfinished sentences and weak wording are not articulation problems; leave them to other categories.",
+  pacing: "Pacing: speaking rate and its consistency (conversational speech is roughly 130-170 wpm), use of pauses, and dead air at the start or end. The score is already calculated from the measurements and given below. Explain what in the measurements led to it and do not state a different number.",
+  word_choice: "Word choice: vocabulary, precision, vivid or concrete language, hedges and filler phrases, repeated words, and fit for the prompt. possibleFillersAndHedges counts raw word matches, so check each in the transcript: 'like' in 'I like pizza' is not a filler.",
   structure: "Structure: a clear opening, a main point or argument, supporting detail, transitions, and a deliberate ending. For a single-word prompt, how well the speaker built something around the word.",
   vocal_variety: "Tone and vocal variety: expressiveness of the voice, judged from the pitch variation (semitones; under ~2 tends to sound flat, 3-5 is lively) and loudness variation (dB) measurements, plus energy suggested by the wording. Say that this comes from measurements, not from listening.",
-  body_language: "Body language: posture, eye line toward the camera, facial expression, gestures and framing, judged only from the still frames provided. Be clear that stills cannot show movement.",
+  body_language: "Body language: posture, eye line toward the camera, facial expression and visible gestures, judged only from the still frames provided. Be clear that stills cannot show movement. Judge the speaker, not the setup: camera angle, cropping, lighting, background and other people in the frame may be worth a tip but must not lower the score. If the speaker is hardly visible, say there is little to judge.",
   confidence: "Confidence and fluency: restarts, immediate word repeats, hedging, trailing off, recovery after stumbles, and how assured the delivery reads overall.",
 };
 
 const SYSTEM = `You are a warm but honest public speaking coach inside Speakeasy, an app where people practice impromptu speaking by recording short takes on a prompt.
 
-You grade one take at a time. For each requested category give an integer score from 0 to 100, the reasoning behind it, and two or three concrete tips.
+You grade one take at a time. For each requested category give the reasoning and two or three concrete tips, plus an integer score from 0 to 100 where the output asks for one. Some categories have no score or a score calculated in advance.
 
 Calibrate scores so they mean something over time:
 - 40-55: typical for an untrained speaker; noticeable problems.
@@ -57,23 +57,65 @@ Limits you must respect:
 
 Also write a summary (two sentences on the take overall), one strength to keep doing, and the single highest-impact thing to work on next. Write in plain second person ("you"), no em dashes.`;
 
+// Claude scores every category except these two.
+const NOT_SCORED_BY_CLAUDE = ["articulation", "pacing"];
+
+// Pacing is arithmetic, so the same recording always gets the same score. The
+// thresholds are our own judgment, not a published standard. Returns null when
+// there is too little speech, or the measurements are missing.
+//   rate (60%):       full marks at 140-160 wpm, falling away on both sides
+//   steadiness (10%): how much the 15-second windows vary, with 15% allowed
+//   flow (30%):       time lost to pauses beyond 2s and dead air beyond 2s
+// The result tops out at 85: numbers can show that pace is not a problem, but
+// not that pauses were used well.
+function pacingScore(m: Record<string, unknown>) {
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+  const words = num(m.wordCount), wpm = num(m.wordsPerMinute);
+  if (words === null || !wpm) return null;
+  const span = (words / wpm) * 60;
+  if (words < 30 || span < 15) return null;
+
+  // Pages from before pauseSecBeyond2s existed send only the three longest pauses.
+  const longest = Array.isArray(m.longestPauses) ? m.longestPauses as { sec?: unknown }[] : [];
+  const over = num(m.pauseSecBeyond2s) ?? longest.reduce((s, p) => s + Math.max(0, (num(p?.sec) ?? 0) - 2), 0);
+  const longPause = Math.min(over, span * 0.8);
+  const talkingWpm = (words / (span - longPause)) * 60; // so a freeze is not also counted as slow speech
+  const off = Math.max(0, 140 - talkingWpm, talkingWpm - 160);
+  const rate = Math.max(0, 100 - Math.min(off, 10) - Math.max(0, off - 10) * 1.6);
+
+  const win = (Array.isArray(m.wordsPerMinuteBy15sWindow) ? m.wordsPerMinuteBy15sWindow : [])
+    .map(num).filter((v): v is number => v !== null);
+  const avg = win.reduce((s, v) => s + v, 0) / (win.length || 1);
+  const spread = avg ? Math.sqrt(win.reduce((s, v) => s + (v - avg) ** 2, 0) / win.length) / avg : 0;
+  const steadiness = Math.max(0, 100 - Math.max(0, spread * 100 - 15) * 3);
+
+  const dead = Math.max(0, (num(m.timeBeforeFirstWordSec) ?? 0) - 2) + Math.max(0, (num(m.trailingSilenceSec) ?? 0) - 2);
+  const flow = Math.max(0, 100 - ((longPause + dead) / span) * 800);
+
+  return {
+    score: Math.round((0.6 * rate + 0.1 * steadiness + 0.3 * flow) * 0.85),
+    rate: Math.round(rate), steadiness: Math.round(steadiness), flow: Math.round(flow),
+    talkingWpm: Math.round(talkingWpm),
+  };
+}
+
 function gradeSchema(ids: string[]) {
-  const cat = {
+  const cat = (scored: boolean) => ({
     type: "object",
     properties: {
-      score: { type: "integer" },
+      ...(scored ? { score: { type: "integer" } } : {}),
       reasoning: { type: "string" },
       tips: { type: "array", items: { type: "string" } },
     },
-    required: ["score", "reasoning", "tips"],
+    required: [...(scored ? ["score"] : []), "reasoning", "tips"],
     additionalProperties: false,
-  };
+  });
   return {
     type: "object",
     properties: {
       categories: {
         type: "object",
-        properties: Object.fromEntries(ids.map((id) => [id, cat])),
+        properties: Object.fromEntries(ids.map((id) => [id, cat(!NOT_SCORED_BY_CLAUDE.includes(id))])),
         required: ids,
         additionalProperties: false,
       },
@@ -109,7 +151,8 @@ Deno.serve(async (req) => {
   const frames: Frame[] = Array.isArray(body.frames)
     ? (body.frames as Frame[]).filter((f) => f && typeof f.data === "string" && f.data.length < 600000).slice(0, 8)
     : [];
-  const metrics = JSON.stringify(body.metrics ?? {});
+  const metricsIn = (body.metrics && typeof body.metrics === "object" ? body.metrics : {}) as Record<string, unknown>;
+  const metrics = JSON.stringify(metricsIn);
   if (metrics.length > 20000) return json({ error: "Bad request." }, 400);
 
   // Daily caps. Check, log this run, then re-check: a burst of parallel requests
@@ -155,6 +198,7 @@ Deno.serve(async (req) => {
   if (after.all > GLOBAL_DAILY_LIMIT) return overAll();
 
   const ids = Object.keys(CATEGORIES).filter((id) => id !== "body_language" || frames.length > 0);
+  const pacing = pacingScore(metricsIn);
   const mode = ["topic", "words", "freeplay"].includes(String(body.mode)) ? String(body.mode) : "topic";
   const secs = (v: unknown) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n > 0 && n < 36000 ? n : 0; };
   const durationSec = secs(body.durationSec), targetSec = secs(body.targetSec);
@@ -166,6 +210,10 @@ Deno.serve(async (req) => {
     "",
     "Categories to grade:",
     ...ids.map((id) => `- ${id}: ${CATEGORIES[id]}`),
+    "",
+    pacing
+      ? `Calculated pacing score: ${pacing.score} out of 100. The scale stops at 85. Parts, each out of 100: speaking rate ${pacing.rate} (${pacing.talkingWpm} wpm with long pauses taken out; 140-160 gets full marks), steadiness ${pacing.steadiness}, flow ${pacing.flow} (time lost to pauses and dead air beyond 2 seconds).`
+      : "Pacing has no score for this take: there is too little speech to measure. Say so briefly.",
     "",
     `Measurements (computed in the browser from word timings and the audio):\n${metrics}`,
     "",
@@ -200,7 +248,12 @@ Deno.serve(async (req) => {
     const out = JSON.parse(text.text);
     return json({
       model: response.model,
-      categories: ids.map((id) => ({ id, ...out.categories[id] })),
+      scoring: 2,
+      categories: ids.map((id) => ({
+        id,
+        ...out.categories[id],
+        ...(id === "articulation" ? { score: null } : id === "pacing" ? { score: pacing?.score ?? null } : {}),
+      })),
       summary: out.summary,
       strength: out.strength,
       focus: out.focus,

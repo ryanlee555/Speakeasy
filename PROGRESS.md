@@ -4,6 +4,16 @@ Living doc. Updated after every change made in this project so any new chat can 
 
 **Private planning notes:** if `PRIVATE-NOTES.md` exists, read it at the start of a session. It is untracked because this repo is public.
 
+## Fairer AI Coach scoring — live 2026-12-24
+
+- **Pacing is calculated, not guessed.** `pacingScore()` in the coach function: speaking rate 60% (full marks at 140-160 wpm, long pauses taken out), steadiness 10%, flow 30% (pauses and dead air beyond 2s). It tops out at 85, and is unscored under 30 words or 15s of speech. Claude explains the number but can't change it. **The thresholds are our own judgment, not a published standard.**
+- **Articulation is feedback only,** because nothing analyzes the audio. Its number is hidden on older grades too, and Overall averages only the scored areas, so Overall on older takes can shift.
+- **Body language** is told to ignore camera angle, lighting, background and other people. **Word choice** is told that the filler list is raw word matches.
+- The library shows what Pacing, Articulation and Body language are based on. Home page copy and example grade updated to match. New grades carry `scoring: 2`.
+- **Checked with real Claude** (4 local takes, twice each): all 8 worked, and repeats differed by at most 4 points. On the take with the dropped words, Pacing went from 30-32 to 50, and the advice to add an example it already had is gone. Pacing rose on the other two longer takes (52-55 to 78, 64-66 to 80).
+- **Old and new grades are not comparable.** Any progress chart should use only `scoring: 2` grades.
+- **Next:** checklists for Structure and similar areas, then a comparison with human raters. Until then, no score here is validated against people.
+
 ## Dropped words in transcripts repaired — built, tested and pushed 2026-12-24
 
 `library.html` only; no migration or function deploy. After transcribing, `txFillGaps()` finds gaps of 2s or more holding at least 1s of speech-level sound (relative to the speaker's level and the room noise) and transcribes just those again. `txTrim()` cuts back words that Whisper stretched over a real pause. If a gap still has sound but no words, `coachMetrics()` reports it as `soundWithNoTranscript` instead of a pause, and leaves it out of words per minute.
